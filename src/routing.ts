@@ -328,48 +328,48 @@ export function resolveRoute(input: ResolveRouteInput): ResolvedRoute {
     }
   }
 
-  // Merge top-tier explicit route (`path` > `header`).
-  const topExplicit = parsedPath ?? parsedHeader;
-  const topSource: RouteSource | undefined = parsedPath
-    ? "path"
-    : parsedHeader
-      ? "header"
-      : undefined;
+  // 2. Check conflict between BOTH top-tier explicit routes (`path` and `X-Lotok-Route`) and body `model` / `model:provider`.
+  const explicitSelectors: ReadonlyArray<{
+    readonly source: "path" | "header";
+    readonly spec: ParsedRouteSpec;
+  }> = [
+    ...(parsedPath ? [{ source: "path" as const, spec: parsedPath }] : []),
+    ...(parsedHeader ? [{ source: "header" as const, spec: parsedHeader }] : []),
+  ];
 
-  // 2. Check conflict between top-tier explicit route (`path`/`X-Lotok-Route`) and body `model` / `model:provider`.
-  if (topExplicit) {
+  for (const { source, spec } of explicitSelectors) {
     if (
-      topExplicit.providerSlug &&
+      spec.providerSlug &&
       parsedBody.providerSlug &&
-      topExplicit.providerSlug !== parsedBody.providerSlug
+      spec.providerSlug !== parsedBody.providerSlug
     ) {
       throw new PortokHttpError({
         status: 400,
         code: "route_conflict",
-        message: `Conflicting provider routes: ${topSource} specifies "${topExplicit.providerSlug}" while body model specifies "${parsedBody.providerSlug}"`,
+        message: `Conflicting provider routes: ${source} specifies "${spec.providerSlug}" while body model specifies "${parsedBody.providerSlug}"`,
       });
     }
-    if (
-      topExplicit.modelSlug &&
-      topExplicit.modelSlug !== parsedBody.modelSlug
-    ) {
+    if (spec.modelSlug && spec.modelSlug !== parsedBody.modelSlug) {
       throw new PortokHttpError({
         status: 400,
         code: "route_conflict",
-        message: `Conflicting model routes: ${topSource} specifies "${topExplicit.modelSlug}" while body model specifies "${parsedBody.modelSlug}"`,
+        message: `Conflicting model routes: ${source} specifies "${spec.modelSlug}" while body model specifies "${parsedBody.modelSlug}"`,
       });
     }
   }
 
   const canonicalModelSlug = parsedBody.modelSlug;
 
-  // 3. Determine providerSlug by precedence: path/header > model:provider suffix > defaultRoute > unique registry match.
+  // 3. Determine providerSlug by precedence: path > header > model:provider suffix > defaultRoute > unique registry match.
   let providerSlug: AlphaProviderSlug | undefined;
   let routeSource: RouteSource;
 
-  if (topExplicit?.providerSlug) {
-    providerSlug = topExplicit.providerSlug;
-    routeSource = topSource ?? "header";
+  if (parsedPath?.providerSlug) {
+    providerSlug = parsedPath.providerSlug;
+    routeSource = "path";
+  } else if (parsedHeader?.providerSlug) {
+    providerSlug = parsedHeader.providerSlug;
+    routeSource = "header";
   } else if (parsedBody.providerSlug) {
     providerSlug = parsedBody.providerSlug;
     routeSource = "model_suffix";

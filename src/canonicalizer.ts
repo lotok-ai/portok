@@ -2408,6 +2408,7 @@ class StreamingCanonicalizer {
 
     const schema = this.activeNumSchema;
     const isInt = Number.isInteger(numVal);
+    const isSafeInt = Number.isSafeInteger(numVal);
 
     switch (schema) {
       case "int":
@@ -2415,27 +2416,33 @@ class StreamingCanonicalizer {
         if (!isInt) {
           this.fail("invalid_type", `Field "${this.activeNumKey ?? schema}" must be an integer`);
         }
+        if (!isSafeInt) {
+          this.fail(
+            "invalid_value",
+            `Field "${this.activeNumKey ?? schema}" must be a safe integer (<= ${Number.MAX_SAFE_INTEGER})`,
+          );
+        }
         break;
       case "non_neg_int":
       case "nullable_non_neg_int":
-        if (!isInt || numVal < 0) {
+        if (!isSafeInt || numVal < 0) {
           this.fail(
             "invalid_value",
-            `Field "${this.activeNumKey ?? schema}" must be a non-negative integer`,
+            `Field "${this.activeNumKey ?? schema}" must be a non-negative safe integer`,
           );
         }
         break;
       case "positive_int":
       case "nullable_positive_int":
-        if (!isInt || numVal <= 0) {
+        if (!isSafeInt || numVal <= 0) {
           this.fail(
             "invalid_value",
-            `Field "${this.activeNumKey ?? schema}" must be a positive integer`,
+            `Field "${this.activeNumKey ?? schema}" must be a positive safe integer`,
           );
         }
         break;
       case "literal_one_or_null":
-        if (!isInt || numVal !== 1) {
+        if (!isSafeInt || numVal !== 1) {
           this.fail(
             "disallowed_variable_price_param",
             `Field "${this.activeNumKey ?? "n"}" must be 1 (n > 1 is forbidden in Alpha)`,

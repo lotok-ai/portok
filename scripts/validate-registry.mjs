@@ -71,13 +71,16 @@ function sha256Hex(text) {
   return crypto.createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function checkHistoricalImmutability(baseRef) {
+export function checkHistoricalImmutability(baseRef, rootDir = repoRoot) {
   try {
     execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
-      cwd: repoRoot,
+      cwd: rootDir,
       stdio: "ignore",
     });
   } catch {
+    if (baseRef) {
+      throw new Error(`Historical immutability check failed: --base "${baseRef}" requested outside a valid git repository`);
+    }
     // No commits yet in newly initialized repository.
     return;
   }
@@ -88,9 +91,15 @@ function checkHistoricalImmutability(baseRef) {
     statusOutput = execFileSync(
       "git",
       ["diff", "--name-status", diffTarget, "--", "data/snapshots/"],
-      { cwd: repoRoot, encoding: "utf8" },
+      { cwd: rootDir, encoding: "utf8" },
     );
-  } catch {
+  } catch (err) {
+    if (baseRef) {
+      throw new Error(
+        `Historical immutability check failed: unable to diff against --base "${baseRef}" (${err instanceof Error ? err.message : String(err)})`,
+        { cause: err },
+      );
+    }
     return;
   }
 
@@ -265,7 +274,9 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}

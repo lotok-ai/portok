@@ -129,4 +129,127 @@ describe("Static Guards, Cross-Repo Validator & 4-Target Fanout Scripts", () => 
     expect(manifest.targets.core_ldo_sync.status).toBe("ACTIVE");
     expect(manifest.targets.core_ldo_sync.previous_status_transition).toBe("GRACE");
   });
+
+  it("fanout.mjs --apply syncs LDO/core FIRST, then KV (bundle->pointer), then Public R2 with literal slashes (no %2F)", async () => {
+    const fanoutUrl = pathToFileURL(path.join(repoRoot, "scripts/fanout.mjs")).href;
+    const mod = (await import(fanoutUrl)) as {
+      executeFanout: (
+        opts: { dryRun: boolean; env: string; snapshot: string | null; outManifest: string | null },
+        deps: {
+          fetchImpl: (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+          env: Record<string, string>;
+          repoRoot: string;
+        },
+      ) => Promise<{ manifest: { publish_order: string[] } }>;
+    };
+
+    const calls: Array<{ method: string; url: string }> = [];
+    const res = await mod.executeFanout(
+      { dryRun: false, env: "production", snapshot: null, outManifest: null },
+      {
+        repoRoot,
+        env: {
+          LOTOK_CORE_REGISTRY_SYNC_URL: "https://admin.lotok.ai/internal/registry/sync",
+          LOTOK_CORE_SYNC_TOKEN: "sync-token",
+          CLOUDFLARE_ACCOUNT_ID: "acc_123",
+          KV_GATEWAY_NAMESPACE_ID: "kv_456",
+          CF_TOKEN_KV_GATEWAY: "kv-token",
+          PORTOK_PUBLIC_R2_BUCKET: "lotok-public-catalog",
+          CF_TOKEN_PUBLIC_CATALOG: "r2-token",
+          CLOUDFLARE_ZONE_ID: "zone_789",
+          CF_TOKEN_CACHE_PURGE: "purge-token",
+        },
+        fetchImpl: async (url, init) => {
+          calls.push({ method: String(init.method ?? "GET"), url });
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+      },
+    );
+
+    expect(res.manifest.publish_order).toEqual([
+      "core_ldo_sync",
+      "kv_gateway",
+      "public_r2",
+      "release_manifest",
+    ]);
+    expect(calls).toEqual([
+      // 1. LDO / lotok-core FIRST
+      { method: "POST", url: "https://admin.lotok.ai/internal/registry/sync" },
+      // 2. KV_GATEWAY immutable bundle BEFORE pointer
+      {
+        method: "PUT",
+        url: `https://api.cloudflare.com/client/v4/accounts/acc_123/storage/kv/namespaces/kv_456/values/${encodeURIComponent(`portok-bundle:${BUNDLED_ALPHA_REGISTRY_SHA256}`)}`,
+      },
+      {
+        method: "PUT",
+        url: `https://api.cloudflare.com/client/v4/accounts/acc_123/storage/kv/namespaces/kv_456/values/${encodeURIComponent("portok-registry:current")}`,
+      },
+      // 3. Public R2 with literal `/` path segments (NO %2F!) + Edge Cache purge
+      {
+        method: "PUT",
+        url: `https://api.cloudflare.com/client/v4/accounts/acc_123/r2/buckets/lotok-public-catalog/objects/v1/by-hash/${BUNDLED_ALPHA_REGISTRY_SHA256}.json`,
+      },
+      {
+        method: "PUT",
+        url: "https://api.cloudflare.com/client/v4/accounts/acc_123/r2/buckets/lotok-public-catalog/objects/v1/latest.json",
+      },
+      {
+        method: "POST",
+        url: "https://api.cloudflare.com/client/v4/zones/zone_789/purge_cache",
+      },
+    ]);
+    for (const c of calls.slice(3, 5)) {
+      expect(c.url).not.toContain("%2F");
+      expect(c.url).not.toContain("%2f");
+    }
+  });
+
+  it("validate-registry.mjs historical immutability fails closed on modified or deleted snapshots against --base commit", async () => {
+    const validateUrl = pathToFileURL(path.join(repoRoot, "scripts/validate-registry.mjs")).href;
+    const mod = (await import(validateUrl)) as {
+      checkHistoricalImmutability: (baseRef: string | null, rootDir: string) => void;
+    };
+
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "portok-immut-test-"));
+    try {
+      const git = (...args: string[]): string =>
+        execFileSync("git", args, { cwd: tmpRepo, encoding: "utf8" }).trim();
+
+      git("init");
+      git("config", "user.email", "test@lotok.ai");
+      git("config", "user.name", "lotok-test");
+      fs.mkdirSync(path.join(tmpRepo, "data/snapshots"), { recursive: true });
+      const snap1 = path.join(tmpRepo, "data/snapshots/2026-12-22-alpha-v1.json");
+      fs.writeFileSync(snap1, '{"bundle_id":"2026-12-22-alpha-v1"}\n');
+      git("add", ".");
+      git("commit", "-m", "init snapshot");
+      const baseSha = git("rev-parse", "HEAD");
+
+      // Adding a new snapshot MUST PASS
+      const snap2 = path.join(tmpRepo, "data/snapshots/2026-12-23-alpha-v2.json");
+      fs.writeFileSync(snap2, '{"bundle_id":"2026-12-23-alpha-v2"}\n');
+      git("add", ".");
+      git("commit", "-m", "add v2 snapshot");
+      expect(() => mod.checkHistoricalImmutability(baseSha, tmpRepo)).not.toThrow();
+
+      // Modifying historical snapshot MUST FAIL CLOSED
+      fs.writeFileSync(snap1, '{"bundle_id":"2026-12-22-alpha-v1","tampered":true}\n');
+      git("add", ".");
+      git("commit", "-m", "mutate v1 snapshot");
+      expect(() => mod.checkHistoricalImmutability(baseSha, tmpRepo)).toThrow(
+        /Historical snapshot immutability violation: M data\/snapshots\/2026-12-22-alpha-v1\.json/,
+      );
+
+      // Deleting historical snapshot MUST FAIL CLOSED
+      git("reset", "--hard", baseSha);
+      fs.unlinkSync(snap1);
+      git("add", ".");
+      git("commit", "-m", "delete v1 snapshot");
+      expect(() => mod.checkHistoricalImmutability(baseSha, tmpRepo)).toThrow(
+        /Historical snapshot immutability violation: D data\/snapshots\/2026-12-22-alpha-v1\.json/,
+      );
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

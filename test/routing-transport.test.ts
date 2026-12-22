@@ -131,6 +131,22 @@ describe("Route Resolution & Endpoint Allowlist", () => {
         routeHeader: "gpt-4o:openai",
         registry: BUNDLED_ALPHA_REGISTRY_BUNDLE,
       },
+      // provider-only pathRoute + header explicit model conflict with body model (MUST NOT drop header model!)
+      {
+        wireEndpoint: "openai-chat",
+        rawModel: "gpt-4o-mini:openai",
+        pathRoute: "openai",
+        routeHeader: "gpt-4o:openai",
+        registry: BUNDLED_ALPHA_REGISTRY_BUNDLE,
+      },
+      // explicit model pathRoute + provider-only header conflict with body model
+      {
+        wireEndpoint: "openai-chat",
+        rawModel: "gpt-4o-mini:openai",
+        pathRoute: "gpt-4o:openai",
+        routeHeader: "openai",
+        registry: BUNDLED_ALPHA_REGISTRY_BUNDLE,
+      },
       // unsupported dialect: Anthropic on openai-chat
       {
         wireEndpoint: "openai-chat",

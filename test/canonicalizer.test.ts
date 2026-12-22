@@ -575,4 +575,42 @@ describe("Streaming Canonicalizer — Anti-Smuggling, Disallowed Variants, Metad
     });
     expect(upErr.source).toBe("upstream_limit");
   });
+
+  it("rejects unsafe integers (> MAX_SAFE_INTEGER / scientific notation 1e25) on integer schemas", async () => {
+    await expectReject(
+      "openai-chat",
+      '{"model":"gpt-4o:openai","max_tokens":1e25,"messages":[{"role":"user","content":"hi"}]}',
+      "invalid_value",
+    );
+    await expectReject(
+      "openai-chat",
+      '{"model":"gpt-4o:openai","max_completion_tokens":9007199254740992,"messages":[{"role":"user","content":"hi"}]}',
+      "invalid_value",
+    );
+    await expectReject(
+      "openai-chat",
+      '{"model":"gpt-4o:openai","seed":1e25,"messages":[{"role":"user","content":"hi"}]}',
+      "invalid_value",
+    );
+    await expectReject(
+      "openai-chat",
+      '{"model":"gpt-4o:openai","top_logprobs":1e22,"messages":[{"role":"user","content":"hi"}]}',
+      "invalid_value",
+    );
+    await expectReject(
+      "openai-responses",
+      '{"model":"gpt-4o:openai","max_output_tokens":1e21,"input":"hi"}',
+      "invalid_value",
+    );
+    await expectReject(
+      "anthropic-messages",
+      '{"model":"claude-sonnet-4-5:anthropic","max_tokens":1e25,"messages":[{"role":"user","content":"hi"}]}',
+      "invalid_value",
+    );
+    await expectReject(
+      "anthropic-messages",
+      '{"model":"claude-sonnet-4-5:anthropic","max_tokens":4096,"thinking":{"type":"enabled","budget_tokens":1e25},"messages":[{"role":"user","content":"hi"}]}',
+      "invalid_value",
+    );
+  });
 });

@@ -47,7 +47,19 @@ jobs:
         run: pnpm run build
 
       - name: Validate Git SSOT Registry, SHA-256 & Historical Immutability
-        run: pnpm run validate:registry
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            node scripts/validate-registry.mjs --base "$PR_BASE_SHA"
+          elif [ -n "$PUSH_BEFORE_SHA" ] && ! [[ "$PUSH_BEFORE_SHA" =~ ^0+$ ]] && git rev-parse --verify --quiet "${PUSH_BEFORE_SHA}^{commit}" >/dev/null; then
+            node scripts/validate-registry.mjs --base "$PUSH_BEFORE_SHA"
+          else
+            node scripts/validate-registry.mjs
+          fi
 
       - name: Run Vitest unit, property & fast-check RFC 8259 differential fuzz tests
         run: pnpm run test
