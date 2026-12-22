@@ -1,0 +1,59 @@
+name: Release (@lotok-ai/portok · Changesets + npm OIDC + 4-Target Fanout)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Version, Publish (npm OIDC) & 4-Target Fanout
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js (registry configured for OIDC Trusted Publishing)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          registry-url: "https://registry.npmjs.org"
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify guards, build, registry SHA-256 & tests
+        run: pnpm run verify
+
+      - name: Create Release PR or Publish to npm via OIDC Trusted Publishing
+        id: changesets
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          publish: pnpm run release
+          version: pnpm exec changeset version
+          title: "chore(release): version @lotok-ai/portok"
+          commit: "chore(release): version @lotok-ai/portok"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # npm OIDC Trusted Publishing: explicitly empty NPM_TOKEN (zero long-lived npm secrets)
+          NPM_TOKEN: ""
+          NPM_CONFIG_PROVENANCE: "true"
+
+      - name: Generate Release Fanout Manifest (dry-run by default; configure secrets for live fanout)
+        if: steps.changesets.outputs.published == 'true'
+        run: node scripts/fanout.mjs --dry-run --env production --out-manifest release-manifest.json

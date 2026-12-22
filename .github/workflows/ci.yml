@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-lts:
+    name: Node.js LTS (Guards, Build, Registry, Fuzz & Unit Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Static Guard — Zero Vendor JS SDKs & Pure Web Standard src/
+        run: pnpm run check:no-vendor-sdks
+
+      - name: Lint (oxlint)
+        run: pnpm run lint
+
+      - name: Typecheck (tsc --noEmit)
+        run: pnpm run typecheck
+
+      - name: Build ESM + TypeScript declarations
+        run: pnpm run build
+
+      - name: Validate Git SSOT Registry, SHA-256 & Historical Immutability
+        run: pnpm run validate:registry
+
+      - name: Run Vitest unit, property & fast-check RFC 8259 differential fuzz tests
+        run: pnpm run test
+
+      - name: Run Web Standard runtime smoke test (Node.js)
+        run: pnpm run test:compat
+
+      - name: Dry-run 4-target immutable SHA-256 fanout
+        run: pnpm run fanout:dry-run
+
+  workers-compat:
+    name: Cloudflare Workers Web-Standard Purity & Bundle Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build & verify zero Node built-ins in dist/ for Cloudflare Workers
+        run: |
+          pnpm run build
+          pnpm run check:no-vendor-sdks
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            function walk(d) {
+              return fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+                e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith(".js") ? [path.join(d, e.name)] : []
+              );
+            }
+            for (const f of walk("dist")) {
+              const src = fs.readFileSync(f, "utf8");
+              if (/\bfrom\s+["'\'']node:/.test(src) || /\bprocess\.|\bBuffer\./.test(src)) {
+                console.error("FAIL: non-Web-Standard Node reference found in " + f);
+                process.exit(1);
+              }
+            }
+            console.log("OK: dist/ is 100% pure Web Standard (Cloudflare Workers compatible).");
+          '
+          pnpm run test:compat
+
+  bun:
+    name: Bun Runtime Compatibility Matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js (for tsc build)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Install & Build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Run Web Standard runtime smoke test under Bun
+        run: bun run scripts/runtime-compat-test.mjs
+
+  deno:
+    name: Deno Runtime Compatibility Matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js (for tsc build)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+
+      - name: Install & Build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Run Web Standard runtime smoke test under Deno
+        run: deno run --allow-none scripts/runtime-compat-test.mjs

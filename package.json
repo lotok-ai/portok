@@ -1,0 +1,89 @@
+{
+  "name": "@lotok-ai/portok",
+  "version": "0.1.0",
+  "description": "Zero-dependency Web Standard wire-protocol mover, streaming RFC 8259 anti-smuggling canonicalizer, and versioned model-mapping / triplet PolicyProfile registry for lotok.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lotok-ai/portok.git"
+  },
+  "homepage": "https://github.com/lotok-ai/portok#readme",
+  "bugs": {
+    "url": "https://github.com/lotok-ai/portok/issues"
+  },
+  "keywords": [
+    "lotok",
+    "portok",
+    "llm-gateway",
+    "wire-protocol",
+    "rfc8259",
+    "cloudflare-workers",
+    "web-standard",
+    "zero-dependency"
+  ],
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./registry": {
+      "types": "./dist/registry.d.ts",
+      "import": "./dist/registry.js"
+    },
+    "./canonicalizer": {
+      "types": "./dist/canonicalizer.d.ts",
+      "import": "./dist/canonicalizer.js"
+    },
+    "./transport": {
+      "types": "./dist/transport.d.ts",
+      "import": "./dist/transport.js"
+    },
+    "./routing": {
+      "types": "./dist/routing.d.ts",
+      "import": "./dist/routing.js"
+    },
+    "./usage": {
+      "types": "./dist/usage.d.ts",
+      "import": "./dist/usage.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
+    "./data/latest.json": "./data/latest.json",
+    "./data/snapshots/2026-12-22-alpha-v1.json": "./data/snapshots/2026-12-22-alpha-v1.json"
+  },
+  "files": [
+    "dist",
+    "data",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "generate:registry": "node scripts/generate-registry-ts.mjs --write",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "lint": "oxlint src test scripts",
+    "check:no-vendor-sdks": "node scripts/check-no-vendor-sdks.mjs",
+    "validate:registry": "node scripts/validate-registry.mjs",
+    "fanout:dry-run": "node scripts/fanout.mjs --dry-run",
+    "test": "vitest run",
+    "test:compat": "node scripts/runtime-compat-test.mjs",
+    "verify": "pnpm run check:no-vendor-sdks && pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run validate:registry && pnpm run test && pnpm run test:compat && pnpm run fanout:dry-run",
+    "release": "changeset publish"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.2.0",
+    "@types/node": "26.6.12",
+    "fast-check": "5.0.1",
+    "oxlint": "1.99.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  }
+}
