@@ -4,6 +4,20 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      execute_fanout:
+        description: "Execute live 4-target fanout (LDO, KV_GATEWAY, public R2, release manifest)"
+        required: false
+        default: false
+        type: boolean
+      environment:
+        description: "Target catalog environment"
+        required: false
+        default: production
+        type: choice
+        options:
+          - production
+          - staging
 
 permissions:
   id-token: write
@@ -54,6 +68,27 @@ jobs:
           NPM_TOKEN: ""
           NPM_CONFIG_PROVENANCE: "true"
 
-      - name: Generate Release Fanout Manifest (dry-run by default; configure secrets for live fanout)
-        if: steps.changesets.outputs.published == 'true'
-        run: node scripts/fanout.mjs --dry-run --env production --out-manifest release-manifest.json
+      - name: 4-Target Immutable SHA-256 Fanout (dry-run unless explicitly executed)
+        env:
+          EXECUTE_FANOUT: ${{ inputs.execute_fanout == true || steps.changesets.outputs.published == 'true' }}
+          FANOUT_ENV: ${{ inputs.environment || 'production' }}
+          LOTOK_CORE_REGISTRY_SYNC_URL: ${{ secrets.LOTOK_CORE_REGISTRY_SYNC_URL }}
+          LOTOK_CORE_SYNC_TOKEN: ${{ secrets.LOTOK_CORE_SYNC_TOKEN }}
+          LOTOK_LDO_PUBLISH_URL: ${{ secrets.LOTOK_LDO_PUBLISH_URL }}
+          LOTOK_LDO_PUBLISH_TOKEN: ${{ secrets.LOTOK_LDO_PUBLISH_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          CF_KV_GATEWAY_NAMESPACE_ID: ${{ vars.CF_KV_GATEWAY_NAMESPACE_ID }}
+          CF_KV_PUBLISH_TOKEN: ${{ secrets.CF_KV_PUBLISH_TOKEN }}
+          CF_PUBLIC_CATALOG_BUCKET: ${{ vars.CF_PUBLIC_CATALOG_BUCKET }}
+          CF_PUBLIC_CATALOG_ZONE_ID: ${{ vars.CF_PUBLIC_CATALOG_ZONE_ID }}
+          CF_R2_PUBLISH_TOKEN: ${{ secrets.CF_R2_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "$EXECUTE_FANOUT" = "true" ]; then
+            node scripts/fanout.mjs --apply --allow-unconfigured-ldo --env "$FANOUT_ENV" --out-manifest dist/release-manifest.json
+          else
+            node scripts/fanout.mjs --dry-run --env "$FANOUT_ENV" --out-manifest dist/release-manifest.json
+          fi
+          cat dist/release-manifest.json

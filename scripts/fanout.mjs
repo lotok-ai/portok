@@ -29,6 +29,7 @@ const repoRoot = path.resolve(scriptDir, "..");
 function parseArgs(argv) {
   const opts = {
     dryRun: true,
+    allowUnconfiguredLdo: false,
     env: "staging",
     snapshot: null,
     outManifest: null,
@@ -39,6 +40,8 @@ function parseArgs(argv) {
       opts.dryRun = false;
     } else if (a === "--dry-run") {
       opts.dryRun = true;
+    } else if (a === "--allow-unconfigured-ldo") {
+      opts.allowUnconfiguredLdo = true;
     } else if (a === "--env" && argv[i + 1]) {
       opts.env = argv[i + 1];
       i += 1;
@@ -80,10 +83,19 @@ function canonicalizeJson(value) {
   throw new TypeError(`Unsupported value type: ${t}`);
 }
 
-function requireEnv(envMap, name) {
-  const val = envMap[name]?.trim();
+function optionalAnyEnv(envMap, names) {
+  for (const name of names) {
+    const val = envMap[name]?.trim();
+    if (val) return val;
+  }
+  return "";
+}
+
+function requireAnyEnv(envMap, names) {
+  const val = optionalAnyEnv(envMap, names);
   if (!val) {
-    throw new Error(`Missing required environment variable "${name}" for --apply fanout`);
+    const label = names.map((n) => `"${n}"`).join(" or ");
+    throw new Error(`Missing required environment variable ${label} for --apply fanout`);
   }
   return val;
 }
@@ -172,19 +184,26 @@ export async function executeFanout(opts, deps = {}) {
         status: "ACTIVE",
         previous_status_transition: "GRACE",
         grace_window_seconds: 600,
+        execution_status: opts.dryRun ? "planned" : "pending",
       },
       kv_gateway: {
         bundle_key: `portok-bundle:${sha256}`,
         pointer_key: "portok-registry:current",
         pointer_cache_ttl_seconds: 60,
+        execution_status: opts.dryRun ? "planned" : "pending",
       },
       public_r2: {
         origin: publicOrigin,
+        bucket:
+          optionalAnyEnv(envMap, ["CF_PUBLIC_CATALOG_BUCKET", "PORTOK_PUBLIC_R2_BUCKET"]) ||
+          "lotok-public-registry",
         by_hash_key: `v1/by-hash/${sha256}.json`,
         by_hash_cache_control: "public, max-age=31536000, immutable",
         latest_key: "v1/latest.json",
         latest_cache_control: "public, s-maxage=60",
         latest_etag: `"${sha256}"`,
+        cache_purged: false,
+        execution_status: opts.dryRun ? "planned" : "pending",
       },
       release_manifest: {
         output_path: opts.outManifest ?? "stdout",
@@ -196,28 +215,53 @@ export async function executeFanout(opts, deps = {}) {
     // 1. Target 1: LDO / lotok-core authoritative registry sync FIRST
     //    Ensures lotok-core recognizes the new SHA (with GRACE window on previous)
     //    before lotok-gateway or public R2 advertises it!
-    const coreSyncUrl = requireEnv(envMap, "LOTOK_CORE_REGISTRY_SYNC_URL");
-    const coreHeaders = {
-      "Content-Type": "application/json; charset=utf-8",
-      "X-Portok-Sha256": sha256,
-    };
-    if (envMap.LOTOK_CORE_SYNC_TOKEN) {
-      coreHeaders["Authorization"] = `Bearer ${envMap.LOTOK_CORE_SYNC_TOKEN}`;
+    const coreSyncUrl = optionalAnyEnv(envMap, [
+      "LOTOK_CORE_REGISTRY_SYNC_URL",
+      "LOTOK_LDO_PUBLISH_URL",
+    ]);
+    const coreSyncToken = optionalAnyEnv(envMap, [
+      "LOTOK_CORE_SYNC_TOKEN",
+      "LOTOK_LDO_PUBLISH_TOKEN",
+    ]);
+    if (!coreSyncUrl && coreSyncToken) {
+      throw new Error(
+        'Missing required environment variable "LOTOK_CORE_REGISTRY_SYNC_URL" or "LOTOK_LDO_PUBLISH_URL" when LDO sync token is configured',
+      );
     }
-    if (envMap.CF_ACCESS_CLIENT_ID && envMap.CF_ACCESS_CLIENT_SECRET) {
-      coreHeaders["CF-Access-Client-Id"] = envMap.CF_ACCESS_CLIENT_ID;
-      coreHeaders["CF-Access-Client-Secret"] = envMap.CF_ACCESS_CLIENT_SECRET;
+    if (coreSyncUrl) {
+      const coreHeaders = {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Portok-Sha256": sha256,
+      };
+      if (coreSyncToken) {
+        coreHeaders["Authorization"] = `Bearer ${coreSyncToken}`;
+      }
+      if (envMap.CF_ACCESS_CLIENT_ID && envMap.CF_ACCESS_CLIENT_SECRET) {
+        coreHeaders["CF-Access-Client-Id"] = envMap.CF_ACCESS_CLIENT_ID;
+        coreHeaders["CF-Access-Client-Secret"] = envMap.CF_ACCESS_CLIENT_SECRET;
+      }
+      await cfApiFetch(fetchImpl, coreSyncUrl, {
+        method: "POST",
+        headers: coreHeaders,
+        body: coreSyncPayload,
+      });
+      manifest.targets.core_ldo_sync.execution_status = "ok";
+    } else if (opts.allowUnconfiguredLdo === true) {
+      manifest.targets.core_ldo_sync.execution_status = "skipped_unconfigured";
+      process.stderr.write(
+        "WARN: Target 1 (core_ldo_sync) skipped because LOTOK_CORE_REGISTRY_SYNC_URL / LOTOK_LDO_PUBLISH_URL is not configured (--allow-unconfigured-ldo).\n",
+      );
+    } else {
+      requireAnyEnv(envMap, ["LOTOK_CORE_REGISTRY_SYNC_URL", "LOTOK_LDO_PUBLISH_URL"]);
     }
-    await cfApiFetch(fetchImpl, coreSyncUrl, {
-      method: "POST",
-      headers: coreHeaders,
-      body: coreSyncPayload,
-    });
 
     // 2. Target 2: KV_GATEWAY (write immutable bundle BEFORE flipping current pointer!)
-    const accountId = requireEnv(envMap, "CLOUDFLARE_ACCOUNT_ID");
-    const kvNamespaceId = requireEnv(envMap, "KV_GATEWAY_NAMESPACE_ID");
-    const kvToken = requireEnv(envMap, "CF_TOKEN_KV_GATEWAY");
+    const accountId = requireAnyEnv(envMap, ["CF_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID"]);
+    const kvNamespaceId = requireAnyEnv(envMap, [
+      "CF_KV_GATEWAY_NAMESPACE_ID",
+      "KV_GATEWAY_NAMESPACE_ID",
+    ]);
+    const kvToken = requireAnyEnv(envMap, ["CF_KV_PUBLISH_TOKEN", "CF_TOKEN_KV_GATEWAY"]);
     const kvBase = `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${kvNamespaceId}/values`;
 
     await cfApiFetch(fetchImpl, `${kvBase}/${encodeURIComponent(`portok-bundle:${sha256}`)}`, {
@@ -236,12 +280,16 @@ export async function executeFanout(opts, deps = {}) {
       },
       body: kvPointerPayload,
     });
+    manifest.targets.kv_gateway.execution_status = "ok";
 
-    // 3. Target 3: Public read-only R2 (`lotok-public-catalog` -> registry.lotok.ai)
+    // 3. Target 3: Public read-only R2 (`lotok-public-registry` -> registry.lotok.ai)
     //    Uses literal path segments (NO encodeURIComponent on `/` separators!).
-    const r2Bucket = requireEnv(envMap, "PORTOK_PUBLIC_R2_BUCKET");
-    const r2Token = requireEnv(envMap, "CF_TOKEN_PUBLIC_CATALOG");
-    const r2Base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${r2Bucket}/objects`;
+    const r2Bucket = requireAnyEnv(envMap, [
+      "CF_PUBLIC_CATALOG_BUCKET",
+      "PORTOK_PUBLIC_R2_BUCKET",
+    ]);
+    const r2Token = requireAnyEnv(envMap, ["CF_R2_PUBLISH_TOKEN", "CF_TOKEN_PUBLIC_CATALOG"]);
+    const r2Base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${encodeURIComponent(r2Bucket)}/objects`;
 
     await cfApiFetch(fetchImpl, `${r2Base}/v1/by-hash/${sha256}.json`, {
       method: "PUT",
@@ -262,20 +310,29 @@ export async function executeFanout(opts, deps = {}) {
       body: latestPointerPayload,
     });
 
-    if (envMap.CLOUDFLARE_ZONE_ID && envMap.CF_TOKEN_CACHE_PURGE) {
+    const zoneId = optionalAnyEnv(envMap, ["CF_PUBLIC_CATALOG_ZONE_ID", "CLOUDFLARE_ZONE_ID"]);
+    const cachePurgeToken = optionalAnyEnv(envMap, [
+      "CF_TOKEN_CACHE_PURGE",
+      "CF_R2_PUBLISH_TOKEN",
+      "CF_TOKEN_PUBLIC_CATALOG",
+    ]);
+    if (zoneId && cachePurgeToken) {
       await cfApiFetch(
         fetchImpl,
-        `https://api.cloudflare.com/client/v4/zones/${envMap.CLOUDFLARE_ZONE_ID}/purge_cache`,
+        `https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`,
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${envMap.CF_TOKEN_CACHE_PURGE}`,
+            Authorization: `Bearer ${cachePurgeToken}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ files: [`${publicOrigin}/v1/latest.json`] }),
         },
       );
+      manifest.targets.public_r2.cache_purged = true;
     }
+    manifest.targets.public_r2.bucket = r2Bucket;
+    manifest.targets.public_r2.execution_status = "ok";
   }
 
   // 4. Target 4: Release Manifest

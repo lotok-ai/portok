@@ -204,6 +204,121 @@ describe("Static Guards, Cross-Repo Validator & 4-Target Fanout Scripts", () => 
     }
   });
 
+  it("fanout.mjs --apply supports canonical GitHub Actions CF_* env vars and allowUnconfiguredLdo while failing closed otherwise", async () => {
+    const fanoutUrl = pathToFileURL(path.join(repoRoot, "scripts/fanout.mjs")).href;
+    const mod = (await import(fanoutUrl)) as {
+      executeFanout: (
+        opts: {
+          dryRun: boolean;
+          allowUnconfiguredLdo?: boolean;
+          env: string;
+          snapshot: string | null;
+          outManifest: string | null;
+        },
+        deps: {
+          fetchImpl: (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+          env: Record<string, string>;
+          repoRoot: string;
+        },
+      ) => Promise<{
+        manifest: {
+          targets: {
+            core_ldo_sync: { execution_status: string };
+            kv_gateway: { execution_status: string };
+            public_r2: { bucket: string; cache_purged: boolean; execution_status: string };
+          };
+        };
+      }>;
+    };
+
+    // Strict default fails closed if LDO sync URL is absent
+    await expect(
+      mod.executeFanout(
+        { dryRun: false, env: "production", snapshot: null, outManifest: null },
+        {
+          repoRoot,
+          env: {
+            CF_ACCOUNT_ID: "acc_prod",
+            CF_KV_GATEWAY_NAMESPACE_ID: "kv_prod",
+            CF_KV_PUBLISH_TOKEN: "kv-token",
+            CF_PUBLIC_CATALOG_BUCKET: "lotok-public-registry",
+            CF_PUBLIC_CATALOG_ZONE_ID: "zone_prod",
+            CF_R2_PUBLISH_TOKEN: "r2-token",
+          },
+          fetchImpl: async () => ({ ok: true, status: 200, text: async () => "{}" }),
+        },
+      ),
+    ).rejects.toThrow("LOTOK_CORE_REGISTRY_SYNC_URL");
+
+    // Partial LDO config (token without URL) MUST still fail closed even when allowUnconfiguredLdo=true
+    await expect(
+      mod.executeFanout(
+        { dryRun: false, allowUnconfiguredLdo: true, env: "production", snapshot: null, outManifest: null },
+        {
+          repoRoot,
+          env: {
+            LOTOK_CORE_SYNC_TOKEN: "orphan-token",
+            CF_ACCOUNT_ID: "acc_prod",
+            CF_KV_GATEWAY_NAMESPACE_ID: "kv_prod",
+            CF_KV_PUBLISH_TOKEN: "kv-token",
+            CF_PUBLIC_CATALOG_BUCKET: "lotok-public-registry",
+            CF_PUBLIC_CATALOG_ZONE_ID: "zone_prod",
+            CF_R2_PUBLISH_TOKEN: "r2-token",
+          },
+          fetchImpl: async () => ({ ok: true, status: 200, text: async () => "{}" }),
+        },
+      ),
+    ).rejects.toThrow("LOTOK_CORE_REGISTRY_SYNC_URL");
+
+    const calls: Array<{ method: string; url: string }> = [];
+    const res = await mod.executeFanout(
+      { dryRun: false, allowUnconfiguredLdo: true, env: "production", snapshot: null, outManifest: null },
+      {
+        repoRoot,
+        env: {
+          CF_ACCOUNT_ID: "acc_prod",
+          CF_KV_GATEWAY_NAMESPACE_ID: "kv_prod",
+          CF_KV_PUBLISH_TOKEN: "kv-token",
+          CF_PUBLIC_CATALOG_BUCKET: "lotok-public-registry",
+          CF_PUBLIC_CATALOG_ZONE_ID: "zone_prod",
+          CF_R2_PUBLISH_TOKEN: "r2-token",
+        },
+        fetchImpl: async (url, init) => {
+          calls.push({ method: String(init.method ?? "GET"), url });
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+      },
+    );
+
+    expect(res.manifest.targets.core_ldo_sync.execution_status).toBe("skipped_unconfigured");
+    expect(res.manifest.targets.kv_gateway.execution_status).toBe("ok");
+    expect(res.manifest.targets.public_r2.execution_status).toBe("ok");
+    expect(res.manifest.targets.public_r2.bucket).toBe("lotok-public-registry");
+    expect(res.manifest.targets.public_r2.cache_purged).toBe(true);
+    expect(calls).toEqual([
+      {
+        method: "PUT",
+        url: `https://api.cloudflare.com/client/v4/accounts/acc_prod/storage/kv/namespaces/kv_prod/values/${encodeURIComponent(`portok-bundle:${BUNDLED_ALPHA_REGISTRY_SHA256}`)}`,
+      },
+      {
+        method: "PUT",
+        url: `https://api.cloudflare.com/client/v4/accounts/acc_prod/storage/kv/namespaces/kv_prod/values/${encodeURIComponent("portok-registry:current")}`,
+      },
+      {
+        method: "PUT",
+        url: `https://api.cloudflare.com/client/v4/accounts/acc_prod/r2/buckets/lotok-public-registry/objects/v1/by-hash/${BUNDLED_ALPHA_REGISTRY_SHA256}.json`,
+      },
+      {
+        method: "PUT",
+        url: "https://api.cloudflare.com/client/v4/accounts/acc_prod/r2/buckets/lotok-public-registry/objects/v1/latest.json",
+      },
+      {
+        method: "POST",
+        url: "https://api.cloudflare.com/client/v4/zones/zone_prod/purge_cache",
+      },
+    ]);
+  });
+
   it("validate-registry.mjs historical immutability fails closed on modified or deleted snapshots against --base commit", async () => {
     const validateUrl = pathToFileURL(path.join(repoRoot, "scripts/validate-registry.mjs")).href;
     const mod = (await import(validateUrl)) as {
