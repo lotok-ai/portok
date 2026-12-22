@@ -319,6 +319,69 @@ describe("Static Guards, Cross-Repo Validator & 4-Target Fanout Scripts", () => 
     ]);
   });
 
+  it("fanout.mjs --apply --env staging targets registry.lotok.dev in /v1/latest.json and Cloudflare Cache Purge", async () => {
+    const fanoutUrl = pathToFileURL(path.join(repoRoot, "scripts/fanout.mjs")).href;
+    const mod = (await import(fanoutUrl)) as {
+      executeFanout: (
+        opts: {
+          dryRun: boolean;
+          allowUnconfiguredLdo?: boolean;
+          env?: string;
+          snapshot: string | null;
+          outManifest: string | null;
+        },
+        deps: {
+          fetchImpl: (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+          env: Record<string, string>;
+          repoRoot: string;
+        },
+      ) => Promise<{
+        manifest: {
+          environment: string;
+          targets: {
+            public_r2: { origin: string; cache_purged: boolean; execution_status: string };
+          };
+        };
+      }>;
+    };
+
+    const calls: Array<{ method: string; url: string; body: string }> = [];
+    const res = await mod.executeFanout(
+      { dryRun: false, allowUnconfiguredLdo: true, snapshot: null, outManifest: null },
+      {
+        repoRoot,
+        env: {
+          FANOUT_ENV: "staging",
+          CF_ACCOUNT_ID: "acc_staging",
+          CF_KV_GATEWAY_NAMESPACE_ID: "kv_staging",
+          CF_KV_PUBLISH_TOKEN: "kv-token",
+          CF_PUBLIC_CATALOG_BUCKET: "lotok-public-registry",
+          CF_PUBLIC_CATALOG_ZONE_ID: "zone_lotok_dev",
+          CF_R2_PUBLISH_TOKEN: "r2-token",
+        },
+        fetchImpl: async (url, init) => {
+          calls.push({ method: String(init.method ?? "GET"), url, body: String(init.body ?? "") });
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+      },
+    );
+
+    expect(res.manifest.environment).toBe("staging");
+    expect(res.manifest.targets.public_r2.origin).toBe("https://registry.lotok.dev");
+    expect(res.manifest.targets.public_r2.cache_purged).toBe(true);
+    const latestPut = calls.find((c) => c.url.endsWith("/objects/v1/latest.json"));
+    expect(latestPut).toBeDefined();
+    expect(JSON.parse(latestPut!.body)).toMatchObject({
+      by_hash_url: `https://registry.lotok.dev/v1/by-hash/${BUNDLED_ALPHA_REGISTRY_SHA256}.json`,
+      sha256: BUNDLED_ALPHA_REGISTRY_SHA256,
+    });
+    const purgeCall = calls.find((c) => c.url.includes("/zones/zone_lotok_dev/purge_cache"));
+    expect(purgeCall).toBeDefined();
+    expect(JSON.parse(purgeCall!.body)).toEqual({
+      files: ["https://registry.lotok.dev/v1/latest.json"],
+    });
+  });
+
   it("validate-registry.mjs historical immutability fails closed on modified or deleted snapshots against --base commit", async () => {
     const validateUrl = pathToFileURL(path.join(repoRoot, "scripts/validate-registry.mjs")).href;
     const mod = (await import(validateUrl)) as {

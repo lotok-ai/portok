@@ -30,8 +30,10 @@ concurrency:
 
 jobs:
   release:
-    name: Version, Publish (npm OIDC) & 4-Target Fanout
+    name: Version & Publish (npm OIDC)
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.changesets.outputs.published }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,10 +70,37 @@ jobs:
           NPM_TOKEN: ""
           NPM_CONFIG_PROVENANCE: "true"
 
+  fanout:
+    name: 4-Target Immutable SHA-256 Fanout (${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }})
+    needs: [release]
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build registry bundle for fanout
+        run: pnpm run build
+
       - name: 4-Target Immutable SHA-256 Fanout (dry-run unless explicitly executed)
         env:
-          EXECUTE_FANOUT: ${{ inputs.execute_fanout == true || steps.changesets.outputs.published == 'true' }}
-          FANOUT_ENV: ${{ inputs.environment || 'production' }}
+          EXECUTE_FANOUT: ${{ (github.event_name == 'workflow_dispatch' && inputs.execute_fanout == true) || needs.release.outputs.published == 'true' }}
+          FANOUT_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
           LOTOK_CORE_REGISTRY_SYNC_URL: ${{ secrets.LOTOK_CORE_REGISTRY_SYNC_URL }}
           LOTOK_CORE_SYNC_TOKEN: ${{ secrets.LOTOK_CORE_SYNC_TOKEN }}
           LOTOK_LDO_PUBLISH_URL: ${{ secrets.LOTOK_LDO_PUBLISH_URL }}

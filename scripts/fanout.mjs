@@ -30,7 +30,7 @@ function parseArgs(argv) {
   const opts = {
     dryRun: true,
     allowUnconfiguredLdo: false,
-    env: "staging",
+    env: process.env.FANOUT_ENV?.trim() || "staging",
     snapshot: null,
     outManifest: null,
   };
@@ -113,6 +113,10 @@ export async function executeFanout(opts, deps = {}) {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const envMap = deps.env ?? process.env;
   const rootDir = deps.repoRoot ?? repoRoot;
+  const targetEnv = opts.env ?? (envMap.FANOUT_ENV?.trim() || "staging");
+  if (targetEnv !== "staging" && targetEnv !== "production") {
+    throw new Error(`Invalid --env "${targetEnv}" (expected "staging" or "production")`);
+  }
 
   const latestPath = path.join(rootDir, "data/latest.json");
   const latestDoc = JSON.parse(fs.readFileSync(latestPath, "utf8"));
@@ -136,7 +140,7 @@ export async function executeFanout(opts, deps = {}) {
   }
 
   const publicOrigin =
-    opts.env === "production" ? "https://registry.lotok.ai" : "https://registry.lotok.dev";
+    targetEnv === "production" ? "https://registry.lotok.ai" : "https://registry.lotok.dev";
   const nowIso = new Date().toISOString();
 
   const latestPointerPayload = canonicalizeJson({
@@ -168,7 +172,7 @@ export async function executeFanout(opts, deps = {}) {
 
   const manifest = {
     package: "@lotok-ai/portok",
-    environment: opts.env,
+    environment: targetEnv,
     mode: opts.dryRun ? "dry-run" : "apply",
     schema_version: validated.schema_version,
     bundle_id: validated.bundle_id,
