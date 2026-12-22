@@ -44,12 +44,12 @@ jobs:
         id: changesets
         uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
-          publish: pnpm run release
-          version: pnpm exec changeset version
-          title: "chore(release): version @lotok-ai/portok"
-          commit: "chore(release): version @lotok-ai/portok"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          publish-script: pnpm run release
+          version-script: pnpm exec changeset version
+          pr-title: "chore(release): version @lotok-ai/portok"
+          commit-message: "chore(release): version @lotok-ai/portok"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # npm OIDC Trusted Publishing: explicitly empty NPM_TOKEN (zero long-lived npm secrets)
           NPM_TOKEN: ""
           NPM_CONFIG_PROVENANCE: "true"

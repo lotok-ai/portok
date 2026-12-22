@@ -164,4 +164,4 @@ jobs:
           pnpm run build
 
       - name: Run Web Standard runtime smoke test under Deno
-        run: deno run --allow-none scripts/runtime-compat-test.mjs
+        run: deno run scripts/runtime-compat-test.mjs
